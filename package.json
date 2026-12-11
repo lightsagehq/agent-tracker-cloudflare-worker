@@ -1,17 +1,22 @@
 {
   "name": "agent-tracker-cloudflare-worker",
-  "version": "1.0.0",
-  "description": "One-click deploy Cloudflare Worker for tracking AI agents on any site",
+  "version": "2.0.0",
+  "description": "One-click deploy Cloudflare Worker for Lightsage Agent Analytics and the Lightsage Gateway",
+  "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev"
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
   },
   "dependencies": {
-    "@usesapient/agent-tracker": "^0.1.1"
+    "@lightsage/agent-tracker": "^0.1.19",
+    "@lightsage/gateway": "^0.1.0"
   },
   "devDependencies": {
-    "wrangler": "^3.0.0",
-    "typescript": "^5.0.0"
+    "@cloudflare/workers-types": "^4.20241205.0",
+    "typescript": "^5.6.0",
+    "wrangler": "^4.0.0"
   },
   "license": "MIT"
 }
