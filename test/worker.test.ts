@@ -1,0 +1,135 @@
+import { test, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import worker, { type Env } from "../src/index.ts";
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+type Call = { url: string; headers: Headers; body: string | null };
+
+/**
+ * Stubs every outbound fetch: Agent Analytics records, the Gateway answers with
+ * `gateway()`, and anything else is the site, which answers "site page".
+ */
+function stub(gateway: () => Response = () => new Response("# From the Gateway", { headers: { "content-type": "text/markdown" } })) {
+  const calls: Call[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    calls.push({ url: req.url, headers: req.headers, body: req.body ? await req.text() : null });
+    if (req.url.includes("/agent-tracking/track")) return Response.json({ ok: true });
+    if (req.url.endsWith("/forward")) return gateway();
+    return new Response("site page");
+  }) as typeof fetch;
+  return calls;
+}
+
+async function run(request: Request, env: Env) {
+  const pending: Promise<unknown>[] = [];
+  const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException() {}, props: {} };
+  const res = await worker.fetch(request, env, ctx as unknown as ExecutionContext);
+  const text = await res.text();
+  await Promise.allSettled(pending);
+  return { res, text };
+}
+
+const tracked = (calls: Call[]) => calls.filter((c) => c.url.includes("/agent-tracking/track"));
+const toGateway = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/forward"));
+const toSite = (calls: Call[]) => calls.filter((c) => !c.url.includes("/agent-tracking/track") && !c.url.endsWith("/forward"));
+
+const agent = (url = "https://example.com/pricing") => new Request(url, { headers: { "user-agent": "Claude-User/1.0", "cf-connecting-ip": "203.0.113.9" } });
+const person = (url = "https://example.com/pricing") =>
+  new Request(url, { headers: { "user-agent": "Mozilla/5.0 Chrome/131", "sec-fetch-mode": "navigate", accept: "text/html" } });
+
+test("tracking only: the visit is recorded and the site is served from ORIGIN_URL", async () => {
+  const calls = stub();
+  const { text } = await run(agent(), { LIGHTSAGE_API_KEY: "key", ORIGIN_URL: "https://acme.framer.website" });
+  assert.equal(text, "site page");
+  assert.equal(tracked(calls).length, 1);
+  assert.equal(tracked(calls)[0].headers.get("x-api-key"), "key");
+  assert.equal(JSON.parse(tracked(calls)[0].body!).tracking_source, "cloudflare_worker");
+  assert.equal(toGateway(calls).length, 0);
+  assert.equal(toSite(calls)[0].url, "https://acme.framer.website/pricing");
+});
+
+test("the older key name SAPIENT_API_KEY still records visits", async () => {
+  const calls = stub();
+  await run(person(), { SAPIENT_API_KEY: "old-key", ORIGIN_URL: "https://acme.framer.website" });
+  assert.equal(tracked(calls)[0]?.headers.get("x-api-key"), "old-key");
+});
+
+test("with a Gateway site key, an agent gets the Gateway's answer and the visit is recorded once", async () => {
+  const calls = stub();
+  const { text } = await run(agent(), { LIGHTSAGE_API_KEY: "key", LIGHTSAGE_SITE_KEY: "lsk_test", ORIGIN_URL: "https://acme.framer.website" });
+  assert.equal(text, "# From the Gateway");
+  assert.equal(tracked(calls).length, 1);
+  const [forward] = toGateway(calls);
+  assert.equal(forward.headers.get("x-lightsage-site-key"), "lsk_test");
+  assert.equal(forward.headers.get("x-lightsage-forwarded-url"), "https://example.com/pricing");
+  assert.equal(forward.headers.get("x-lightsage-client-ip"), "203.0.113.9");
+  // The Worker recorded the visit, so the Gateway is told not to record it again.
+  assert.equal(forward.headers.get("x-lightsage-tracked"), "1");
+  assert.equal(toSite(calls).length, 0);
+});
+
+test("with a Gateway site key, a person still gets the site and is never sent to the Gateway", async () => {
+  const calls = stub();
+  const { text } = await run(person(), { LIGHTSAGE_API_KEY: "key", LIGHTSAGE_SITE_KEY: "lsk_test", ORIGIN_URL: "https://acme.framer.website" });
+  assert.equal(text, "site page");
+  assert.equal(toGateway(calls).length, 0);
+  assert.equal(tracked(calls).length, 1);
+});
+
+test("Gateway only (no API key): agents are answered and the Gateway records the visit itself", async () => {
+  const calls = stub();
+  await run(agent(), { LIGHTSAGE_SITE_KEY: "lsk_test", ORIGIN_URL: "https://acme.framer.website" });
+  assert.equal(tracked(calls).length, 0);
+  assert.equal(toGateway(calls)[0].headers.get("x-lightsage-tracked"), null);
+});
+
+test("when the Gateway passes or fails, the site is served with the request body intact", async () => {
+  for (const gateway of [
+    () => new Response(null, { status: 204, headers: { "x-lightsage-action": "pass" } }),
+    () => new Response("down", { status: 503 }),
+  ]) {
+    const calls = stub(gateway);
+    const { text } = await run(new Request("https://example.com/mcp", { method: "POST", body: '{"jsonrpc":"2.0"}' }), {
+      LIGHTSAGE_SITE_KEY: "lsk_test",
+      ORIGIN_URL: "https://acme.framer.website",
+    });
+    assert.equal(text, "site page");
+    assert.equal(toSite(calls)[0].url, "https://acme.framer.website/mcp");
+    assert.equal(toSite(calls)[0].body, '{"jsonrpc":"2.0"}');
+  }
+});
+
+test("without ORIGIN_URL on a route, the request goes on to the route's own origin, marked so it is not handled twice", async () => {
+  const calls = stub();
+  const { text } = await run(person(), { LIGHTSAGE_API_KEY: "key" });
+  assert.equal(text, "site page");
+  assert.equal(toSite(calls)[0].url, "https://example.com/pricing");
+  assert.equal(toSite(calls)[0].headers.get("x-lightsage-forwarder"), "passed");
+
+  // That marked request, if the route sends it back here: straight on, not tracked or forwarded again.
+  const again = stub();
+  const marked = new Request("https://example.com/pricing", { headers: { "user-agent": "Claude-User/1.0", "x-lightsage-forwarder": "passed" } });
+  await run(marked, { LIGHTSAGE_API_KEY: "key", LIGHTSAGE_SITE_KEY: "lsk_test" });
+  assert.equal(tracked(again).length, 0);
+  assert.equal(toGateway(again).length, 0);
+  assert.equal(toSite(again).length, 1);
+});
+
+test("on a workers.dev address without ORIGIN_URL it explains what to set instead of looping", async () => {
+  const calls = stub();
+  const { res, text } = await run(person("https://agent-tracker.acme.workers.dev/"), { LIGHTSAGE_API_KEY: "key" });
+  assert.equal(res.status, 500);
+  assert.match(text, /ORIGIN_URL/);
+  assert.equal(toSite(calls).length, 0);
+});
+
+test("RESOLVE_OVERRIDE keeps the visitor's URL", async () => {
+  const calls = stub();
+  await run(person(), { ORIGIN_URL: "https://backend.example.net", RESOLVE_OVERRIDE: "true" });
+  assert.equal(toSite(calls)[0].url, "https://example.com/pricing");
+});

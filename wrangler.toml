@@ -1,9 +1,17 @@
 name = "agent-tracker"
 main = "src/index.ts"
-compatibility_date = "2024-01-01"
+compatibility_date = "2025-11-01"
 
-[vars]
-# Set these in Cloudflare Dashboard > Workers > Settings > Variables
-# SAPIENT_API_KEY = "your-api-key"
-# ORIGIN_URL = "https://your-actual-site.com"
-# RESOLVE_OVERRIDE = "true"  # optional; preserve Host header and resolve to ORIGIN_URL
+# Set these in Cloudflare Dashboard > Workers > your Worker > Settings > Variables and Secrets.
+#
+# Agent Analytics:
+#   LIGHTSAGE_API_KEY  (secret) your Agent Analytics API key. SAPIENT_API_KEY, the older name, still works.
+#
+# Lightsage Gateway (optional):
+#   LIGHTSAGE_SITE_KEY (secret) the site key from Gateway setup. Agent requests then get the Gateway's answers.
+#   LIGHTSAGE_PROTECT  paid paths, comma-separated, e.g. /premium/,/reports/
+#
+# Your site:
+#   ORIGIN_URL         where your site is served from, e.g. https://yoursite.framer.website.
+#                      Leave unset when the Worker runs on a route in front of your site.
+#   RESOLVE_OVERRIDE   "true" keeps your domain's Host header and connects to ORIGIN_URL's host.
