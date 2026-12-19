@@ -1,78 +1,76 @@
-# Agent Tracker Cloudflare Worker
+# Lightsage Cloudflare Worker
 
-One-click deploy Cloudflare Worker for tracking AI agents visiting your site. Perfect for Framer, Carrd, Webflow, and static sites that don't support middleware.
+One Worker in front of your site for [Lightsage](https://lightsage.com) Agent Analytics and the Lightsage Gateway. Use it when your domain is on Cloudflare, whatever serves the site: Framer, Webflow, a docs host, a static site or your own server. Your site needs no code changes.
 
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/usesapient/agent-tracker-cloudflare-worker)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/lightsagehq/agent-tracker-cloudflare-worker)
 
 ## How it works
 
-This Worker sits in front of your site via Cloudflare's proxy. It:
+For each request to your site, the Worker:
 
-1. Intercepts all incoming requests
-2. Detects AI agents (Claude, ChatGPT, Perplexity, etc.)
-3. Sends tracking data to Sapient
-4. Passes the request through to your origin site
+1. Records the visit in Agent Analytics, so you see which AI agents read which pages.
+2. If you use the Gateway, sends AI agents' requests to it. Agents get answers written for them, an MCP server and paid paths.
+3. Serves your site as usual for everything else, and whenever the Gateway passes or doesn't answer.
 
-Your actual site doesn't need any code changes.
+People's page views always get your site. If tracking or the Gateway fails, the page is still served.
+
+A domain can only send its traffic through one Worker, so this same Worker does both. Use it for Agent Analytics alone, the Gateway alone, or both.
 
 ## Setup
 
 ### 1. Deploy the Worker
 
-Click the deploy button above, or manually:
+Click **Deploy to Cloudflare** above, or deploy it yourself:
 
 ```bash
 npm install
-npm run deploy
+npx wrangler deploy
 ```
 
-### 2. Configure Environment Variables
+### 2. Add your keys
 
-In Cloudflare Dashboard → Workers → your worker → Settings → Variables:
+In the Cloudflare dashboard, open **Workers & Pages**, then your Worker, then **Settings → Variables and Secrets**:
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `SAPIENT_API_KEY` | Yes | Your API key from [usesapient.com](https://usesapient.com) |
-| `ORIGIN_URL` | Yes | Backend URL to proxy requests to (e.g., `https://yoursite.framer.website`) |
-| `RESOLVE_OVERRIDE` | No | Set to `true` when your origin expects the incoming `Host` header to stay as your public domain. Omit for default proxy behavior. |
+| Variable | Type | When | What |
+|----------|------|------|------|
+| `LIGHTSAGE_API_KEY` | Secret | Agent Analytics | Your API key from Agent Analytics setup in Lightsage. `SAPIENT_API_KEY`, the older name, still works. |
+| `LIGHTSAGE_SITE_KEY` | Secret | Gateway | The site key from Gateway setup in Lightsage (`lsk_…`). |
+| `LIGHTSAGE_PROTECT` | Text | Optional | Paid paths the Gateway guards, comma-separated, e.g. `/premium/,/reports/`. |
+| `ORIGIN_URL` | Text | See step 3 | Where your site is served from, e.g. `https://yoursite.framer.website`. |
+| `RESOLVE_OVERRIDE` | Text | Optional | `true` keeps your domain's `Host` header and connects to `ORIGIN_URL`'s host. |
 
-**Default proxy** (most sites):
+### 3. Put the Worker in front of your site
 
+Under **Websites**, open your domain, then **Workers Routes → Add route**: route `yourdomain.com/*`, and this Worker (named `agent-tracker` unless you renamed it). The DNS record for the domain must be **Proxied** (orange cloud).
+
+Then pick how the Worker reaches your site:
+
+- **The domain already serves your site through Cloudflare:** leave `ORIGIN_URL` unset. The Worker passes requests on to the site behind the route.
+- **Your site is hosted elsewhere** (for example a Framer or Webflow address): set `ORIGIN_URL` to that address.
+- **The host checks your public domain** (a custom docs domain on a CNAME, for example): set `ORIGIN_URL` to the host's address and `RESOLVE_OVERRIDE=true`. The Worker keeps the visitor's URL and `Host` header but connects to `ORIGIN_URL`'s host.
+
+## Check it works
+
+```bash
+curl -A "Claude-User" https://yourdomain.com/
 ```
-SAPIENT_API_KEY=your-api-key
-ORIGIN_URL=https://yoursite.example.com
+
+- With the Gateway set up, this returns the Gateway's markdown answer.
+- The visit shows up in Agent Analytics shortly after.
+- A normal browser visit shows your site unchanged.
+
+## Updating
+
+If you deployed with the button, Cloudflare made a copy of this repository in your GitHub account. To update, pull this repository's changes into your copy, or deploy again with the button and move your route and variables to the new Worker.
+
+## Development
+
+```bash
+npm install
+npm test          # unit tests
+npm run typecheck
+npx wrangler dev --host yourdomain.com   # run it in front of your live site
 ```
-
-**Resolve override** (custom domain in front of a hosted docs or CNAME origin):
-
-```
-SAPIENT_API_KEY=your-api-key
-ORIGIN_URL=https://your-backend-host.example.com
-RESOLVE_OVERRIDE=true
-```
-
-With `RESOLVE_OVERRIDE=true`, the Worker keeps the visitor's URL and `Host` header but connects to the hostname from `ORIGIN_URL`. Use this when your backend validates the public domain rather than its own hostname.
-
-### 3. Add Worker Route
-
-In Cloudflare Dashboard → Websites → your domain → Workers Routes:
-
-1. Add route: `yourdomain.com/*`
-2. Select the `agent-tracker` worker
-3. Save
-
-### 4. Ensure DNS is Proxied
-
-Your domain's DNS record must have the orange cloud (Proxied) enabled for the Worker to intercept traffic.
-
-## Tracked Agents
-
-- Claude (claude-code, claude-web, claudebot)
-- ChatGPT / GPT (chatgpt, gptbot, openai)
-- Perplexity
-- Cohere
-- Googlebot
-- Bingbot
 
 ## License
 
