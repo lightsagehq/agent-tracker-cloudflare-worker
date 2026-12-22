@@ -12,7 +12,7 @@ For each request to your site, the Worker:
 2. If you use the Gateway, sends AI agents' requests to it. Agents get answers written for them, an MCP server and paid paths.
 3. Serves your site as usual for everything else, and whenever the Gateway passes or doesn't answer.
 
-People's page views always get your site. If tracking or the Gateway fails, the page is still served.
+People's page views always get your site, except under the paths you choose in Lightsage for hosted pages: there they get the page you published, in your site's design. The Worker reads those paths from Lightsage, so there is nothing to set here. If tracking or the Gateway fails, the page is still served.
 
 A domain can only send its traffic through one Worker, so this same Worker does both. Use it for Agent Analytics alone, the Gateway alone, or both.
 

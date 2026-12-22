@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@lightsage/agent-tracker": "^0.1.19",
-    "@lightsage/gateway": "^0.1.0"
+    "@lightsage/gateway": "^0.3.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20241205.0",
