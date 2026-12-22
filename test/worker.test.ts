@@ -13,10 +13,12 @@ type Call = { url: string; headers: Headers; body: string | null };
  * Stubs every outbound fetch: Agent Analytics records, the Gateway answers with
  * `gateway()`, and anything else is the site, which answers "site page".
  */
-function stub(gateway: () => Response = () => new Response("# From the Gateway", { headers: { "content-type": "text/markdown" } })) {
+function stub(gateway: () => Response = () => new Response("# From the Gateway", { headers: { "content-type": "text/markdown" } }), hosted: string[] = []) {
   const calls: Call[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input, init);
+    // Reading where hosted pages live is not a visit, so it is not counted.
+    if (req.url.endsWith("/forwarder")) return Response.json({ hosted });
     calls.push({ url: req.url, headers: req.headers, body: req.body ? await req.text() : null });
     if (req.url.includes("/agent-tracking/track")) return Response.json({ ok: true });
     if (req.url.endsWith("/forward")) return gateway();
@@ -132,4 +134,13 @@ test("RESOLVE_OVERRIDE keeps the visitor's URL", async () => {
   const calls = stub();
   await run(person(), { ORIGIN_URL: "https://backend.example.net", RESOLVE_OVERRIDE: "true" });
   assert.equal(toSite(calls)[0].url, "https://example.com/pricing");
+});
+
+test("a person gets the Gateway's page under a path set in Lightsage", async () => {
+  const calls = stub(() => new Response("<html>hosted</html>", { headers: { "content-type": "text/html" } }), ["/resources/"]);
+  const person = { "user-agent": "Mozilla/5.0 Chrome/131", "sec-fetch-mode": "navigate" };
+  const env = { LIGHTSAGE_SITE_KEY: "lsk_hosted" } as Env;
+  assert.equal((await run(new Request("https://example.com/resources/guide", { headers: person }), env)).text, "<html>hosted</html>");
+  assert.equal((await run(new Request("https://example.com/pricing", { headers: person }), env)).text, "site page");
+  assert.equal(toGateway(calls).length, 1);
 });
