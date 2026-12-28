@@ -74,7 +74,7 @@ The Worker counts people who came from an AI agent and signed up. Needs `LIGHTSA
   fetch("/__lightsage/sign-up", { method: "POST" });
   ```
 
-People who open an agent's link or come from an AI app get a first-party cookie (`lightsage_sid` or `lightsage_from`, 30 days). Nobody else does. When someone signs up, their IP address and browser name are sent to Lightsage to match the sign-up to an agent.
+To count sign-ups, the Worker can set first-party cookies (`lightsage_sid`, `lightsage_from`, up to 30 days), and it sends the person's IP address and browser name to Lightsage when they sign up.
 
 If people sign up on another subdomain, such as `app.yourdomain.com`, add the Worker to that subdomain too.
 
