@@ -151,6 +151,7 @@ test("a person gets the Gateway's page under a path set in Lightsage", async () 
 const signUps = (calls: Call[]) => calls.filter((c) => c.url.includes("/agent-tracking/conversion"));
 const SID = "5b1ab0845a6d";
 const ORIGIN_URL = "https://acme.framer.website";
+const VISIT = `lightsage_sid=${SID}.${"a1".repeat(16)}`;
 const visitor = (url: string, cookie?: string) =>
   new Request(url, { headers: { ...Object.fromEntries(person().headers), ...(cookie ? { cookie } : {}) } });
 
@@ -158,7 +159,7 @@ test("a person from an agent's link keeps the visit id across the site's subdoma
   stub();
   const { res, text } = await run(visitor(`https://www.example.com/pricing?sid=${SID}`), { LIGHTSAGE_SITE_KEY: "lsk_a", ORIGIN_URL });
   assert.equal(text, "site page");
-  assert.match(res.headers.get("set-cookie")!, new RegExp(`^lightsage_sid=${SID}; .*Domain=example\\.com; Secure$`));
+  assert.match(res.headers.get("set-cookie")!, new RegExp(`^lightsage_sid=${SID}\\.[0-9a-f]{32}; .*Domain=example\\.com; Secure$`));
 });
 
 test("a person who came any other way gets no cookie and counts nothing", async () => {
@@ -168,28 +169,52 @@ test("a person who came any other way gets no cookie and counts nothing", async 
   assert.equal(signUps(calls).length, 0);
 });
 
-test("the sign-up page counts one sign-up for the agent's visit, and a reload adds none", async () => {
+test("the sign-up page counts one sign-up for the agent's visit, and a reload sends the same one", async () => {
   const calls = stub(undefined, [], ["/welcome"]);
   const env = { LIGHTSAGE_SITE_KEY: "lsk_c", ORIGIN_URL };
-  await run(visitor("https://example.com/pricing", `lightsage_sid=${SID}`), env);
+  await run(visitor("https://example.com/pricing", VISIT), env);
   assert.equal(signUps(calls).length, 0);
-  const { res } = await run(visitor("https://example.com/welcome/?plan=pro", `a=1; lightsage_sid=${SID}`), env);
-  assert.equal(signUps(calls).length, 1);
+  await run(visitor("https://example.com/welcome/?plan=pro", `a=1; ${VISIT}`), env);
+  await run(visitor("https://example.com/welcome", VISIT), env);
   assert.equal(signUps(calls)[0].headers.get("x-api-key"), "lsk_c");
-  const sent = JSON.parse(signUps(calls)[0].body!);
-  assert.equal(sent.gateway_session, SID);
-  assert.equal(sent.event_stage, "completed");
-  assert.equal(sent.path, "/welcome/");
-  assert.match(res.headers.get("set-cookie")!, /lightsage_signed_up=/);
-  await run(visitor("https://example.com/welcome", `lightsage_sid=${SID}; lightsage_signed_up=${SID}`), env);
-  assert.equal(signUps(calls).length, 1);
+  const sent = signUps(calls).map((c) => JSON.parse(c.body!));
+  assert.equal(sent[0].gateway_session, SID);
+  assert.equal(sent[0].event_stage, "completed");
+  assert.equal(sent[0].path, "/welcome/");
+  // Lightsage counts an event id once.
+  assert.equal(new Set(sent.map((e) => e.event_id)).size, 1);
+  assert.ok(sent[0].event_id.length <= 128);
+});
+
+test("two people given the same link are two sign-ups; one opening it twice is one", async () => {
+  stub();
+  const env = { LIGHTSAGE_SITE_KEY: "lsk_h", ORIGIN_URL };
+  const open = async (cookie?: string) =>
+    (await run(visitor(`https://example.com/?sid=${SID}`, cookie), env)).res.headers.get("set-cookie")!.split(";")[0];
+  const first = await open();
+  assert.notEqual(first, await open());
+  assert.equal(first, await open(first));
+});
+
+test("a sign-up is sent again when Lightsage is briefly down, but not when it is refused", async () => {
+  for (const [status, tries] of [[503, 2], [401, 1]] as const) {
+    const calls = stub();
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await answer(input, init);
+      return String(input).includes("/conversion") && signUps(calls).length === 1 ? new Response(null, { status }) : res;
+    }) as typeof fetch;
+    const post = new Request("https://example.com/__lightsage/sign-up", { method: "POST", headers: { cookie: VISIT } });
+    assert.equal((await run(post, { LIGHTSAGE_SITE_KEY: "lsk_i", ORIGIN_URL })).res.status, 204);
+    assert.equal(signUps(calls).length, tries);
+  }
 });
 
 test("the site's own code can count a sign-up, but another site can't", async () => {
   const calls = stub();
   const env = { LIGHTSAGE_SITE_KEY: "lsk_d", ORIGIN_URL };
   const post = (origin: string) =>
-    new Request("https://example.com/__lightsage/sign-up", { method: "POST", headers: { origin, cookie: `lightsage_sid=${SID}` } });
+    new Request("https://example.com/__lightsage/sign-up", { method: "POST", headers: { origin, cookie: VISIT } });
   assert.equal((await run(post("https://evil.test"), env)).res.status, 403);
   assert.equal(signUps(calls).length, 0);
   assert.equal((await run(post("https://example.com"), env)).res.status, 204);

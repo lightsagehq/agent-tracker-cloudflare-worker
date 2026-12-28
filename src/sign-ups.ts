@@ -9,14 +9,15 @@
  */
 export const VISIT_COOKIE = "lightsage_sid";
 export const SIGN_UP_PATH = "/__lightsage/sign-up";
-/** The visit whose sign-up was already counted, so reloading the page adds nothing. */
-const COUNTED_COOKIE = "lightsage_signed_up";
 const MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 const SID = /^[a-z0-9]{8,24}$/;
+const PERSON = /^[0-9a-f]{32}$/;
 const DEFAULT_GATEWAY = "https://lightsage-gateway.junliang.workers.dev";
 const DEFAULT_API = "https://ls.lightsage.com";
 const SETTINGS_TTL_MS = 5 * 60_000;
 const SETTINGS_RETRY_MS = 30_000;
+/** Waits between tries to report a sign-up, within the 30 seconds a Worker gets after its answer. */
+const REPORT_WAITS_MS = [1000, 4000];
 
 export interface SignUpEnv {
   LIGHTSAGE_SITE_KEY?: string;
@@ -25,24 +26,26 @@ export interface SignUpEnv {
   LIGHTSAGE_API_URL?: string;
 }
 
-function readCookie(request: Request, name: string): string | null {
-  const found = (request.headers.get("cookie") || "").split(";").map((c) => c.trim()).find((c) => c.startsWith(`${name}=`));
-  const value = found?.slice(name.length + 1);
-  return value && SID.test(value) ? value : null;
+/** One person's arrival from one agent's link. `person` tells apart people who were given the same link. */
+interface Visit {
+  sid: string;
+  person: string;
 }
 
-/** A cookie for the whole site: www.example.com shares it with example.com and app.example.com. */
-function cookie(name: string, value: string, url: URL): string {
+function readVisit(request: Request): Visit | null {
+  const found = (request.headers.get("cookie") || "").split(";").map((c) => c.trim()).find((c) => c.startsWith(`${VISIT_COOKIE}=`));
+  const [sid, person] = found?.slice(VISIT_COOKIE.length + 1).split(".") ?? [];
+  return sid && person && SID.test(sid) && PERSON.test(person) ? { sid, person } : null;
+}
+
+/** Keeps the visit for the whole site: www.example.com shares it with example.com and app.example.com. */
+function withVisit(response: Response, visit: Visit, url: URL): Response {
   const domain = url.hostname.replace(/^www\./, "");
-  const parts = [`${name}=${value}`, `Max-Age=${MAX_AGE_SECONDS}`, "Path=/", "HttpOnly", "SameSite=Lax"];
+  const parts = [`${VISIT_COOKIE}=${visit.sid}.${visit.person}`, `Max-Age=${MAX_AGE_SECONDS}`, "Path=/", "HttpOnly", "SameSite=Lax"];
   if (domain.includes(".")) parts.push(`Domain=${domain}`);
   if (url.protocol === "https:") parts.push("Secure");
-  return parts.join("; ");
-}
-
-function withCookies(response: Response, cookies: string[]): Response {
   const out = new Response(response.body, response);
-  for (const value of cookies) out.headers.append("set-cookie", value);
+  out.headers.append("set-cookie", parts.join("; "));
   return out;
 }
 
@@ -69,25 +72,43 @@ async function signUpPaths(env: SignUpEnv): Promise<string[]> {
   return next.paths;
 }
 
-async function report(request: Request, env: SignUpEnv, sid: string, page: URL): Promise<void> {
+/**
+ * Tells Lightsage about a sign-up, trying again if it doesn't answer. The event
+ * id is the same every time for one person's visit, so however often it is sent
+ * (a reload, two requests at once, a retry) it counts once.
+ */
+async function report(request: Request, env: SignUpEnv, visit: Visit, page: URL): Promise<void> {
   const api = (env.LIGHTSAGE_API_URL || DEFAULT_API).replace(/\/$/, "");
-  const res = await fetch(`${api}/api/v1/agent-tracking/conversion`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-api-key": env.LIGHTSAGE_SITE_KEY! },
-    body: JSON.stringify({
-      event_id: crypto.randomUUID(),
-      event_name: "signup.completed",
-      event_label: "Signed up",
-      event_stage: "completed",
-      host: page.hostname,
-      path: page.pathname.slice(0, 2000),
-      user_agent: request.headers.get("user-agent")?.slice(0, 1000),
-      tracking_source: "cloudflare_worker",
-      gateway_session: sid,
-    }),
-    signal: AbortSignal.timeout(10_000),
+  const body = JSON.stringify({
+    event_id: `signup-${visit.sid}-${visit.person}`,
+    event_name: "signup.completed",
+    event_label: "Signed up",
+    event_stage: "completed",
+    host: page.hostname,
+    path: page.pathname.slice(0, 2000),
+    user_agent: request.headers.get("user-agent")?.slice(0, 1000),
+    tracking_source: "cloudflare_worker",
+    gateway_session: visit.sid,
   });
-  if (!res.ok) console.warn(`[lightsage] sign-up not recorded: ${res.status}`);
+  for (let attempt = 0; ; attempt++) {
+    let problem: string;
+    try {
+      const res = await fetch(`${api}/api/v1/agent-tracking/conversion`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-api-key": env.LIGHTSAGE_SITE_KEY! },
+        body,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (res.ok) return;
+      problem = String(res.status);
+      // Our own mistake, which another try would repeat.
+      if (res.status < 500 && res.status !== 429) attempt = REPORT_WAITS_MS.length;
+    } catch (e) {
+      problem = e instanceof Error ? e.message : "no answer";
+    }
+    if (attempt >= REPORT_WAITS_MS.length) return console.warn(`[lightsage] sign-up not recorded: ${problem}`);
+    await new Promise((resolve) => setTimeout(resolve, REPORT_WAITS_MS[attempt]));
+  }
 }
 
 /** The answer to the site's own `fetch("/__lightsage/sign-up", { method: "POST" })`, or null for any other request. */
@@ -98,31 +119,27 @@ export function signUpRequest(request: Request, env: SignUpEnv, waitUntil: (p: P
   // Another site's page can't count sign-ups here.
   const origin = request.headers.get("origin");
   if (origin && origin !== url.origin) return new Response(null, { status: 403 });
-  const sid = readCookie(request, VISIT_COOKIE);
-  const done = new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
-  if (!sid || readCookie(request, COUNTED_COOKIE) === sid) return done;
-  waitUntil(report(request, env, sid, url).catch(() => {}));
-  return withCookies(done, [cookie(COUNTED_COOKIE, sid, url)]);
+  const visit = readVisit(request);
+  if (visit) waitUntil(report(request, env, visit, url));
+  return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
 }
 
-/** The site's page, with the visit id kept or the sign-up counted when either applies. */
+/** The site's page, with the visit kept or the sign-up counted when either applies. */
 export async function followVisit(request: Request, response: Response, env: SignUpEnv, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {
   if (!env.LIGHTSAGE_SITE_KEY || request.method !== "GET") return response;
   if (!(request.headers.get("accept") || "").includes("text/html")) return response;
   const url = new URL(request.url);
+  const visit = readVisit(request);
   // Arriving is not signing up, even when the agent's link is to the sign-up page itself.
   const arrived = url.searchParams.get("sid");
-  if (arrived && SID.test(arrived)) return withCookies(response, [cookie(VISIT_COOKIE, arrived, url)]);
-  const sid = readCookie(request, VISIT_COOKIE);
-  if (!sid) return response;
-
+  if (arrived && SID.test(arrived)) {
+    // The same link opened again is still the same visit.
+    const person = visit?.sid === arrived ? visit.person : crypto.randomUUID().replaceAll("-", "");
+    return withVisit(response, { sid: arrived, person }, url);
+  }
   // A redirect or an error page is not the page people land on after signing up.
-  if (response.ok && readCookie(request, COUNTED_COOKIE) !== sid) {
-    const path = url.pathname.replace(/\/+$/, "");
-    if ((await signUpPaths(env)).includes(path)) {
-      waitUntil(report(request, env, sid, url).catch(() => {}));
-      return withCookies(response, [cookie(COUNTED_COOKIE, sid, url)]);
-    }
+  if (visit && response.ok && (await signUpPaths(env)).includes(url.pathname.replace(/\/+$/, ""))) {
+    waitUntil(report(request, env, visit, url));
   }
   return response;
 }
