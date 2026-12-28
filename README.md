@@ -71,12 +71,12 @@ The Worker counts people who came from an AI agent and signed up. Needs `LIGHTSA
 - **Your own code**, in the browser, once the account is created:
 
   ```js
-  fetch("/__lightsage/sign-up", { method: "POST" });
+  fetch("https://yourdomain.com/__lightsage/sign-up", { method: "POST", credentials: "include", keepalive: true }).catch(() => {});
   ```
 
 To count sign-ups, the Worker can set first-party cookies (`lightsage_sid`, `lightsage_from`, up to 30 days), and it sends the person's IP address and browser name to Lightsage when they sign up.
 
-If people sign up on another subdomain, such as `app.yourdomain.com`, add the Worker to that subdomain too.
+Use the address the Worker runs on. This also works from an app on a subdomain, such as `app.yourdomain.com`, without adding the Worker there. If the app sends a Content-Security-Policy, add your site to `connect-src`. Sign-ups on a different domain can't be counted.
 
 ## Updating
 
