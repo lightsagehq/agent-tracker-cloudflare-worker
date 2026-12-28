@@ -82,7 +82,7 @@ export default {
         }
       }
 
-      const page = await fetch(originRequest(request, env));
+      const page = await fetchSite(request, env);
       try {
         return await followVisit(request, page, env, waitUntil);
       } catch {
@@ -98,6 +98,42 @@ export default {
 };
 
 class ConfigError extends Error {}
+
+/**
+ * Your site's answer. Its redirects go on to the visitor: following them here would
+ * serve the new page at the old address, so search engines never learn it moved.
+ */
+async function fetchSite(request: Request, env: Env): Promise<Response> {
+  const sent = originRequest(request, env);
+  const page = await fetch(sent);
+  const location = page.headers.get("location");
+  if (!env.ORIGIN_URL || !location || page.status < 300 || page.status > 399) return page;
+
+  let target: URL;
+  try {
+    target = new URL(location, sent.url);
+  } catch {
+    return page;
+  }
+  // A redirect to ORIGIN_URL's own host is one to the same page on your domain.
+  const visited = new URL(request.url);
+  const toOrigin = target.hostname === new URL(env.ORIGIN_URL).hostname;
+  if (toOrigin) {
+    target.protocol = visited.protocol;
+    target.host = visited.host;
+    if (!visited.port) target.port = "";
+  }
+  // Sent back to the page they asked for (http to https on your host, for example),
+  // the visitor would loop, so that one is followed here.
+  const loops = target.origin + target.pathname + target.search === visited.origin + visited.pathname + visited.search;
+  if (loops && !page.headers.has("set-cookie") && (request.method === "GET" || request.method === "HEAD")) {
+    return fetch(new Request(originRequest(request, env), { redirect: "follow" }));
+  }
+  if (!toOrigin || !/^([a-z][a-z0-9+.-]*:)?\/\//i.test(location)) return page;
+  const moved = new Response(page.body, page);
+  moved.headers.set("location", target.toString());
+  return moved;
+}
 
 /** The request to send to your site. */
 export function originRequest(request: Request, env: Env): Request {
@@ -121,7 +157,7 @@ export function originRequest(request: Request, env: Env): Request {
   }
   if (!origin.hostname) throw new ConfigError("Invalid ORIGIN_URL configuration");
 
-  const init: RequestInit = { method: request.method, headers: request.headers };
+  const init: RequestInit = { method: request.method, headers: request.headers, redirect: "manual" };
   if (request.method !== "GET" && request.method !== "HEAD" && request.body != null) {
     init.body = request.body;
     // Needed outside Workers (Node) to send a streamed body; Workers ignore it.

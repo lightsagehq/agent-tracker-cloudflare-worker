@@ -138,6 +138,57 @@ test("RESOLVE_OVERRIDE keeps the visitor's URL", async () => {
   assert.equal(toSite(calls)[0].url, "https://example.com/pricing");
 });
 
+/** A site that redirects some paths. Follows a redirect unless told not to, as fetch does. */
+function redirectingSite(redirects: Record<string, [number, string]>) {
+  const urls: string[] = [];
+  const site = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const req = new Request(input, init);
+    urls.push(req.url);
+    const hit = redirects[req.url];
+    if (!hit) return new Response("site page");
+    if (req.redirect === "manual") return new Response(null, { status: hit[0], headers: { location: hit[1] } });
+    return site(new URL(hit[1], req.url).toString());
+  };
+  globalThis.fetch = site as typeof fetch;
+  return urls;
+}
+
+test("the site's redirects reach the visitor instead of being followed", async () => {
+  redirectingSite({
+    "https://acme.framer.website/old": [301, "/new"],
+    "https://acme.framer.website/away": [302, "https://other.example/page"],
+  });
+  const env = { ORIGIN_URL: "https://acme.framer.website" };
+  const moved = (await run(person("https://example.com/old"), env)).res;
+  assert.equal(moved.status, 301);
+  assert.equal(moved.headers.get("location"), "/new");
+  const away = (await run(person("https://example.com/away"), env)).res;
+  assert.equal(away.status, 302);
+  assert.equal(away.headers.get("location"), "https://other.example/page");
+});
+
+test("a redirect to ORIGIN_URL's own host keeps the visitor on the site's domain", async () => {
+  redirectingSite({ "https://acme.framer.website/old": [308, "https://acme.framer.website/new?a=1#b"] });
+  const { res } = await run(person("https://example.com/old"), { ORIGIN_URL: "https://acme.framer.website" });
+  assert.equal(res.status, 308);
+  assert.equal(res.headers.get("location"), "https://example.com/new?a=1#b");
+});
+
+test("a redirect back to the page the visitor asked for is followed, so it can't loop", async () => {
+  const urls = redirectingSite({ "http://acme.framer.website/page": [301, "https://acme.framer.website/page"] });
+  const { res, text } = await run(person("https://example.com/page"), { ORIGIN_URL: "http://acme.framer.website" });
+  assert.equal(res.status, 200);
+  assert.equal(text, "site page");
+  assert.equal(urls.at(-1), "https://acme.framer.website/page");
+});
+
+test("RESOLVE_OVERRIDE passes the site's redirects on too", async () => {
+  redirectingSite({ "https://example.com/old": [301, "https://example.com/new"] });
+  const { res } = await run(person("https://example.com/old"), { ORIGIN_URL: "https://backend.example.net", RESOLVE_OVERRIDE: "true" });
+  assert.equal(res.status, 301);
+  assert.equal(res.headers.get("location"), "https://example.com/new");
+});
+
 test("a person gets the Gateway's page under a path set in Lightsage", async () => {
   const calls = stub(() => new Response("<html>hosted</html>", { headers: { "content-type": "text/html" } }), ["/resources/"]);
   const person = { "user-agent": "Mozilla/5.0 Chrome/131", "sec-fetch-mode": "navigate" };
