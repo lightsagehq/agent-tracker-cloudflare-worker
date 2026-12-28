@@ -12,7 +12,7 @@ For each request to your site, the Worker:
 2. If you use the Gateway, sends AI agents' requests to it. Agents get answers written for them, an MCP server and paid paths.
 3. Serves your site as usual for everything else, and whenever the Gateway passes or doesn't answer.
 
-People's page views always get your site, except under the paths you choose in Lightsage for hosted pages: there they get the page you published, in your site's design. The Worker reads those paths from Lightsage, so there is nothing to set here. If tracking or the Gateway fails, the page is still served.
+People's page views always get your site, except under the paths you choose in Lightsage for hosted pages: there they get the page you published, in your site's design. The Worker reads those paths from Lightsage, so there is nothing to set here. If tracking or the Gateway fails, the page is still served, except for paid paths, which stay closed until payments can be checked.
 
 A domain can only send its traffic through one Worker, so this same Worker does both. Use it for Agent Analytics alone, the Gateway alone, or both.
 
@@ -36,12 +36,15 @@ In the Cloudflare dashboard, open **Workers & Pages**, then your Worker, then **
 | `LIGHTSAGE_API_KEY` | Secret | Agent Analytics | Your API key from Agent Analytics setup in Lightsage. `SAPIENT_API_KEY`, the older name, still works. |
 | `LIGHTSAGE_SITE_KEY` | Secret | Gateway | The site key from Gateway setup in Lightsage (`lsk_…`). |
 | `LIGHTSAGE_PROTECT` | Text | Optional | Paid paths the Gateway guards, comma-separated, e.g. `/premium/,/reports/`. |
+| `LIGHTSAGE_PROTECT_WHEN_DOWN` | Text | Optional | Paid paths answer 503 while the Gateway can't check a payment. `serve` opens them, free, instead. |
 | `ORIGIN_URL` | Text | See step 3 | Where your site is served from, e.g. `https://yoursite.framer.website`. |
 | `RESOLVE_OVERRIDE` | Text | Optional | `true` keeps your domain's `Host` header and connects to `ORIGIN_URL`'s host. |
 
 ### 3. Put the Worker in front of your site
 
 Under **Websites**, open your domain, then **Workers Routes → Add route**: route `yourdomain.com/*`, and this Worker (named `agent-tracker` unless you renamed it). The DNS record for the domain must be **Proxied** (orange cloud).
+
+If Cloudflare asks for the route's failure mode, choose **Fail open**. Cloudflare's free plan allows [100,000 Worker requests a day](https://developers.cloudflare.com/workers/platform/limits/) across your account, and this route counts images and scripts too. Past the limit, **Fail open** sends visitors straight to your site, while **Fail closed** shows them an error. Workers Paid has no daily limit. If your site is only reachable through `ORIGIN_URL`, use Workers Paid: with the Worker skipped, there is nothing behind the route.
 
 Then pick how the Worker reaches your site:
 
