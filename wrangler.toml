@@ -10,6 +10,7 @@ compatibility_date = "2025-11-01"
 # Lightsage Gateway (optional):
 #   LIGHTSAGE_SITE_KEY (secret) the site key from Gateway setup. Agent requests then get the Gateway's answers.
 #   LIGHTSAGE_PROTECT  paid paths, comma-separated, e.g. /premium/,/reports/
+#   LIGHTSAGE_PROTECT_WHEN_DOWN  "serve" opens paid paths, free, if the Gateway is down (default: they answer 503)
 #
 # Your site:
 #   ORIGIN_URL         where your site is served from, e.g. https://yoursite.framer.website.
