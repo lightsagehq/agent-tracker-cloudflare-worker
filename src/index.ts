@@ -7,17 +7,16 @@
  *   2. when the Gateway is set up (LIGHTSAGE_SITE_KEY), sends a likely agent's
  *      request to the Gateway and returns its answer,
  *   3. otherwise serves your site: ORIGIN_URL if set, or the route's own origin,
- *      counting sign-ups by people who came from an agent's link (sign-ups.ts).
+ *      counting sign-ups by people who came from an AI agent.
  *
  * Tracking and the Gateway never break the site: if either fails, the page is
  * served as usual.
  */
 import { trackRequest } from "@lightsage/agent-tracker/cloudflare";
-import { gatewayResponse } from "@lightsage/gateway/cloudflare";
-import { followVisit, signUpRequest, type SignUpEnv } from "./sign-ups.ts";
+import { gatewayResponse, signUpResponse, withSignUps } from "@lightsage/gateway/cloudflare";
 import { VERSION_HEADER, WORKER_VERSION } from "./version.ts";
 
-export interface Env extends SignUpEnv {
+export interface Env {
   /** Agent Analytics API key. */
   LIGHTSAGE_API_KEY?: string;
   /** The older name for LIGHTSAGE_API_KEY, still read. */
@@ -34,8 +33,12 @@ export interface Env extends SignUpEnv {
   LIGHTSAGE_PROTECT?: string;
   /** "true" records people's visits too, with the site key, when there is no LIGHTSAGE_API_KEY. */
   LIGHTSAGE_TRACK_VISITS?: string;
+  /** "serve" opens paid paths, free, while a payment can't be checked. Otherwise they answer 503. */
+  LIGHTSAGE_PROTECT_WHEN_DOWN?: string;
   /** Overrides the Gateway service URL. */
   LIGHTSAGE_GATEWAY_URL?: string;
+  /** Overrides where sign-ups are reported. */
+  LIGHTSAGE_API_URL?: string;
 }
 
 /** Marks the request this Worker sends on to the route's origin, so it is never handled twice. */
@@ -43,12 +46,14 @@ const PASSED = "x-lightsage-forwarder";
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    // If this Worker throws, Cloudflare sends the visitor on to the route's own site.
+    ctx.passThroughOnException();
     try {
       // Our own request to the origin, seen again only when the route sends it back here.
       if (request.headers.get(PASSED) === "passed") return await fetch(request);
 
       const waitUntil = ctx.waitUntil.bind(ctx);
-      const signUp = signUpRequest(request, env, waitUntil);
+      const signUp = signUpResponse(request, env, ctx);
       if (signUp) return signUp;
 
       const apiKey =
@@ -75,22 +80,18 @@ export default {
           if (answer) {
             // Lightsage's own check of the install, which also asks how old this copy is.
             if (new URL(request.url).pathname === "/__gateway/health") answer.headers.set(VERSION_HEADER, WORKER_VERSION);
-            return answer;
+            return await withSignUps(request, answer, env, ctx);
           }
         } catch {
           // The Gateway fails open: serve the page.
         }
       }
 
-      const page = await fetch(originRequest(request, env));
-      try {
-        return await followVisit(request, page, env, waitUntil);
-      } catch {
-        // Counting sign-ups never breaks the site.
-        return page;
-      }
+      return await withSignUps(request, await fetch(originRequest(request, env)), env, ctx);
     } catch (e) {
       if (e instanceof ConfigError) return new Response(e.message, { status: 500 });
+      // On a route with no ORIGIN_URL, Cloudflare can still reach the site without this Worker.
+      if (!env.ORIGIN_URL) throw e;
       const message = e instanceof Error ? e.message : "Unknown error";
       return new Response(`Proxy error: ${message}`, { status: 502 });
     }

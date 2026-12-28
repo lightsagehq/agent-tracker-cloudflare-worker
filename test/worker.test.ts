@@ -242,3 +242,17 @@ test("the install check gets the Worker's version, which matches package.json", 
   assert.equal((await run(visitor("https://example.com/__gateway/health"), env)).res.headers.get("x-lightsage-worker"), version);
   assert.equal((await run(agent(), env)).res.headers.get("x-lightsage-worker"), null);
 });
+
+test("if the site can't be fetched on a route, the error reaches Cloudflare, which was told to skip the Worker", async () => {
+  for (const [env, skipped] of [[{}, true], [{ ORIGIN_URL: "https://acme.framer.website" }, false]] as [Env, boolean][]) {
+    globalThis.fetch = (async () => {
+      throw new Error("boom");
+    }) as typeof fetch;
+    let passes = false;
+    const ctx = { waitUntil() {}, passThroughOnException: () => (passes = true), props: {} };
+    const answer = worker.fetch(person(), env, ctx as unknown as ExecutionContext);
+    if (skipped) await assert.rejects(answer, /boom/);
+    else assert.equal((await answer).status, 502);
+    assert.ok(passes);
+  }
+});
