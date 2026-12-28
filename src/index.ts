@@ -6,15 +6,18 @@
  *   1. records the visit in Agent Analytics (LIGHTSAGE_API_KEY),
  *   2. when the Gateway is set up (LIGHTSAGE_SITE_KEY), sends a likely agent's
  *      request to the Gateway and returns its answer,
- *   3. otherwise serves your site: ORIGIN_URL if set, or the route's own origin.
+ *   3. otherwise serves your site: ORIGIN_URL if set, or the route's own origin,
+ *      counting sign-ups by people who came from an agent's link (sign-ups.ts).
  *
  * Tracking and the Gateway never break the site: if either fails, the page is
  * served as usual.
  */
 import { trackRequest } from "@lightsage/agent-tracker/cloudflare";
 import { gatewayResponse } from "@lightsage/gateway/cloudflare";
+import { followVisit, signUpRequest, type SignUpEnv } from "./sign-ups.ts";
+import { VERSION_HEADER, WORKER_VERSION } from "./version.ts";
 
-export interface Env {
+export interface Env extends SignUpEnv {
   /** Agent Analytics API key. */
   LIGHTSAGE_API_KEY?: string;
   /** The older name for LIGHTSAGE_API_KEY, still read. */
@@ -29,6 +32,8 @@ export interface Env {
   LIGHTSAGE_SITE_KEY?: string;
   /** Paid paths the Gateway guards, comma-separated (e.g. "/premium/,/reports/"). */
   LIGHTSAGE_PROTECT?: string;
+  /** "true" records people's visits too, with the site key, when there is no LIGHTSAGE_API_KEY. */
+  LIGHTSAGE_TRACK_VISITS?: string;
   /** Overrides the Gateway service URL. */
   LIGHTSAGE_GATEWAY_URL?: string;
 }
@@ -42,7 +47,12 @@ export default {
       // Our own request to the origin, seen again only when the route sends it back here.
       if (request.headers.get(PASSED) === "passed") return await fetch(request);
 
-      const apiKey = env.LIGHTSAGE_API_KEY || env.SAPIENT_API_KEY;
+      const waitUntil = ctx.waitUntil.bind(ctx);
+      const signUp = signUpRequest(request, env, waitUntil);
+      if (signUp) return signUp;
+
+      const apiKey =
+        env.LIGHTSAGE_API_KEY || env.SAPIENT_API_KEY || (env.LIGHTSAGE_TRACK_VISITS === "true" ? env.LIGHTSAGE_SITE_KEY : undefined);
       if (apiKey) {
         try {
           trackRequest(
@@ -51,7 +61,7 @@ export default {
               ...(env.SAPIENT_TRACKING_SOURCE ? { trackingSource: env.SAPIENT_TRACKING_SOURCE as "cloudflare_worker" } : {}),
             },
             request,
-            ctx.waitUntil.bind(ctx),
+            waitUntil,
           );
         } catch {
           // Tracking never breaks the site.
@@ -62,13 +72,23 @@ export default {
         try {
           // tracked: this Worker already recorded the visit, so the Gateway does not record it again.
           const answer = await gatewayResponse(request, env, { tracked: !!apiKey });
-          if (answer) return answer;
+          if (answer) {
+            // Lightsage's own check of the install, which also asks how old this copy is.
+            if (new URL(request.url).pathname === "/__gateway/health") answer.headers.set(VERSION_HEADER, WORKER_VERSION);
+            return answer;
+          }
         } catch {
           // The Gateway fails open: serve the page.
         }
       }
 
-      return await fetch(originRequest(request, env));
+      const page = await fetch(originRequest(request, env));
+      try {
+        return await followVisit(request, page, env, waitUntil);
+      } catch {
+        // Counting sign-ups never breaks the site.
+        return page;
+      }
     } catch (e) {
       if (e instanceof ConfigError) return new Response(e.message, { status: 500 });
       const message = e instanceof Error ? e.message : "Unknown error";
