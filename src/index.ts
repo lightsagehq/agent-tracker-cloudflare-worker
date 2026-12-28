@@ -29,6 +29,8 @@ export interface Env {
   LIGHTSAGE_SITE_KEY?: string;
   /** Paid paths the Gateway guards, comma-separated (e.g. "/premium/,/reports/"). */
   LIGHTSAGE_PROTECT?: string;
+  /** "serve" opens paid paths, free, while a payment can't be checked. Otherwise they answer 503. */
+  LIGHTSAGE_PROTECT_WHEN_DOWN?: string;
   /** Overrides the Gateway service URL. */
   LIGHTSAGE_GATEWAY_URL?: string;
 }
@@ -38,6 +40,8 @@ const PASSED = "x-lightsage-forwarder";
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    // If this Worker throws, Cloudflare sends the visitor on to the route's own site.
+    ctx.passThroughOnException();
     try {
       // Our own request to the origin, seen again only when the route sends it back here.
       if (request.headers.get(PASSED) === "passed") return await fetch(request);
@@ -71,6 +75,8 @@ export default {
       return await fetch(originRequest(request, env));
     } catch (e) {
       if (e instanceof ConfigError) return new Response(e.message, { status: 500 });
+      // On a route with no ORIGIN_URL, Cloudflare can still reach the site without this Worker.
+      if (!env.ORIGIN_URL) throw e;
       const message = e instanceof Error ? e.message : "Unknown error";
       return new Response(`Proxy error: ${message}`, { status: 502 });
     }

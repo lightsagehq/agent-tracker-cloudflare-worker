@@ -144,3 +144,17 @@ test("a person gets the Gateway's page under a path set in Lightsage", async () 
   assert.equal((await run(new Request("https://example.com/pricing", { headers: person }), env)).text, "site page");
   assert.equal(toGateway(calls).length, 1);
 });
+
+test("if the site can't be fetched on a route, the error reaches Cloudflare, which was told to skip the Worker", async () => {
+  for (const [env, skipped] of [[{}, true], [{ ORIGIN_URL: "https://acme.framer.website" }, false]] as [Env, boolean][]) {
+    globalThis.fetch = (async () => {
+      throw new Error("boom");
+    }) as typeof fetch;
+    let passes = false;
+    const ctx = { waitUntil() {}, passThroughOnException: () => (passes = true), props: {} };
+    const answer = worker.fetch(person(), env, ctx as unknown as ExecutionContext);
+    if (skipped) await assert.rejects(answer, /boom/);
+    else assert.equal((await answer).status, 502);
+    assert.ok(passes);
+  }
+});
