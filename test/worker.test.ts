@@ -13,15 +13,16 @@ type Call = { url: string; headers: Headers; body: string | null };
  * Stubs every outbound fetch: Agent Analytics records, the Gateway answers with
  * `gateway()`, and anything else is the site, which answers "site page".
  */
-function stub(gateway: () => Response = () => new Response("# From the Gateway", { headers: { "content-type": "text/markdown" } }), hosted: string[] = []) {
+function stub(gateway: () => Response = () => new Response("# From the Gateway", { headers: { "content-type": "text/markdown" } }), hosted: string[] = [], signupPaths: string[] = []) {
   const calls: Call[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input, init);
     // Reading where hosted pages live is not a visit, so it is not counted.
-    if (req.url.endsWith("/forwarder")) return Response.json({ hosted });
+    if (req.url.endsWith("/forwarder")) return Response.json({ hosted, signup_paths: signupPaths });
     calls.push({ url: req.url, headers: req.headers, body: req.body ? await req.text() : null });
     if (req.url.includes("/agent-tracking/track")) return Response.json({ ok: true });
     if (req.url.endsWith("/forward")) return gateway();
+    if (req.url.includes("/agent-tracking/conversion")) return Response.json({ ok: true });
     return new Response("site page");
   }) as typeof fetch;
   return calls;
@@ -143,4 +144,67 @@ test("a person gets the Gateway's page under a path set in Lightsage", async () 
   assert.equal((await run(new Request("https://example.com/resources/guide", { headers: person }), env)).text, "<html>hosted</html>");
   assert.equal((await run(new Request("https://example.com/pricing", { headers: person }), env)).text, "site page");
   assert.equal(toGateway(calls).length, 1);
+});
+
+// Each test uses its own site key: the Worker caches a site's sign-up pages by key.
+const signUps = (calls: Call[]) => calls.filter((c) => c.url.includes("/agent-tracking/conversion"));
+const SID = "5b1ab0845a6d";
+const ORIGIN_URL = "https://acme.framer.website";
+const visitor = (url: string, cookie?: string) =>
+  new Request(url, { headers: { ...Object.fromEntries(person().headers), ...(cookie ? { cookie } : {}) } });
+
+test("a person from an agent's link keeps the visit id across the site's subdomains", async () => {
+  stub();
+  const { res, text } = await run(visitor(`https://www.example.com/pricing?sid=${SID}`), { LIGHTSAGE_SITE_KEY: "lsk_a", ORIGIN_URL });
+  assert.equal(text, "site page");
+  assert.match(res.headers.get("set-cookie")!, new RegExp(`^lightsage_sid=${SID}; .*Domain=example\\.com; Secure$`));
+});
+
+test("a person who came any other way gets no cookie and counts nothing", async () => {
+  const calls = stub(undefined, [], ["/welcome"]);
+  const { res } = await run(visitor("https://example.com/welcome"), { LIGHTSAGE_SITE_KEY: "lsk_b", ORIGIN_URL });
+  assert.equal(res.headers.get("set-cookie"), null);
+  assert.equal(signUps(calls).length, 0);
+});
+
+test("the sign-up page counts one sign-up for the agent's visit, and a reload adds none", async () => {
+  const calls = stub(undefined, [], ["/welcome"]);
+  const env = { LIGHTSAGE_SITE_KEY: "lsk_c", ORIGIN_URL };
+  await run(visitor("https://example.com/pricing", `lightsage_sid=${SID}`), env);
+  assert.equal(signUps(calls).length, 0);
+  const { res } = await run(visitor("https://example.com/welcome/?plan=pro", `a=1; lightsage_sid=${SID}`), env);
+  assert.equal(signUps(calls).length, 1);
+  assert.equal(signUps(calls)[0].headers.get("x-api-key"), "lsk_c");
+  const sent = JSON.parse(signUps(calls)[0].body!);
+  assert.equal(sent.gateway_session, SID);
+  assert.equal(sent.event_stage, "completed");
+  assert.equal(sent.path, "/welcome/");
+  assert.match(res.headers.get("set-cookie")!, /lightsage_signed_up=/);
+  await run(visitor("https://example.com/welcome", `lightsage_sid=${SID}; lightsage_signed_up=${SID}`), env);
+  assert.equal(signUps(calls).length, 1);
+});
+
+test("the site's own code can count a sign-up, but another site can't", async () => {
+  const calls = stub();
+  const env = { LIGHTSAGE_SITE_KEY: "lsk_d", ORIGIN_URL };
+  const post = (origin: string) =>
+    new Request("https://example.com/__lightsage/sign-up", { method: "POST", headers: { origin, cookie: `lightsage_sid=${SID}` } });
+  assert.equal((await run(post("https://evil.test"), env)).res.status, 403);
+  assert.equal(signUps(calls).length, 0);
+  assert.equal((await run(post("https://example.com"), env)).res.status, 204);
+  assert.equal(signUps(calls).length, 1);
+  assert.equal(toSite(calls).filter((c) => !c.url.includes("/conversion")).length, 0);
+});
+
+test("LIGHTSAGE_TRACK_VISITS records people's visits with the site key", async () => {
+  const calls = stub();
+  await run(person(), { LIGHTSAGE_SITE_KEY: "lsk_e", LIGHTSAGE_TRACK_VISITS: "true", ORIGIN_URL });
+  assert.equal(tracked(calls)[0]?.headers.get("x-api-key"), "lsk_e");
+});
+
+test("opening an agent's link to the sign-up page is not a sign-up", async () => {
+  const calls = stub(undefined, [], ["/welcome"]);
+  const { res } = await run(visitor(`https://example.com/welcome?sid=${SID}`), { LIGHTSAGE_SITE_KEY: "lsk_f", ORIGIN_URL });
+  assert.match(res.headers.get("set-cookie")!, /^lightsage_sid=/);
+  assert.equal(signUps(calls).length, 0);
 });

@@ -35,6 +35,7 @@ In the Cloudflare dashboard, open **Workers & Pages**, then your Worker, then **
 |----------|------|------|------|
 | `LIGHTSAGE_API_KEY` | Secret | Agent Analytics | Your API key from Agent Analytics setup in Lightsage. `SAPIENT_API_KEY`, the older name, still works. |
 | `LIGHTSAGE_SITE_KEY` | Secret | Gateway | The site key from Gateway setup in Lightsage (`lsk_…`). |
+| `LIGHTSAGE_TRACK_VISITS` | Text | Optional | `true` records every visit in Agent Analytics with the site key, without a `LIGHTSAGE_API_KEY`. |
 | `LIGHTSAGE_PROTECT` | Text | Optional | Paid paths the Gateway guards, comma-separated, e.g. `/premium/,/reports/`. |
 | `ORIGIN_URL` | Text | See step 3 | Where your site is served from, e.g. `https://yoursite.framer.website`. |
 | `RESOLVE_OVERRIDE` | Text | Optional | `true` keeps your domain's `Host` header and connects to `ORIGIN_URL`'s host. |
@@ -58,6 +59,21 @@ curl -A "Claude-User" https://yourdomain.com/
 - With the Gateway set up, this returns the Gateway's markdown answer.
 - The visit shows up in Agent Analytics shortly after.
 - A normal browser visit shows your site unchanged.
+
+## Count sign-ups from agents
+
+Links the Gateway gives AI agents carry a visit ID (`?sid=`). When a person follows one, the Worker keeps it in a first-party cookie (`lightsage_sid`, 30 days), so a later sign-up is credited to that agent's visit. Nobody else gets the cookie. Needs `LIGHTSAGE_SITE_KEY`.
+
+Tell Lightsage what a sign-up is, either way:
+
+- **A page:** in Gateway setup, enter the page people land on after signing up, such as `/welcome`.
+- **Your own code:** once the account is created, call
+
+  ```js
+  fetch("/__lightsage/sign-up", { method: "POST" });
+  ```
+
+Both work on the domain the Worker runs on. If people sign up on another subdomain, such as `app.yourdomain.com`, add the Worker to that subdomain too.
 
 ## Updating
 
