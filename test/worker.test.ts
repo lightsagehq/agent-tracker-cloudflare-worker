@@ -1,5 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import worker, { type Env } from "../src/index.ts";
 
 const realFetch = globalThis.fetch;
@@ -207,4 +208,12 @@ test("opening an agent's link to the sign-up page is not a sign-up", async () =>
   const { res } = await run(visitor(`https://example.com/welcome?sid=${SID}`), { LIGHTSAGE_SITE_KEY: "lsk_f", ORIGIN_URL });
   assert.match(res.headers.get("set-cookie")!, /^lightsage_sid=/);
   assert.equal(signUps(calls).length, 0);
+});
+
+test("the install check gets the Worker's version, which matches package.json", async () => {
+  stub(() => Response.json({ ok: true }));
+  const env = { LIGHTSAGE_SITE_KEY: "lsk_g", ORIGIN_URL };
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal((await run(visitor("https://example.com/__gateway/health"), env)).res.headers.get("x-lightsage-worker"), version);
+  assert.equal((await run(agent(), env)).res.headers.get("x-lightsage-worker"), null);
 });

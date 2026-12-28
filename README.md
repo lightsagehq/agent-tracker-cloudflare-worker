@@ -77,9 +77,13 @@ Both work on the domain the Worker runs on. If people sign up on another subdoma
 
 ## Updating
 
+Lightsage tells you in Gateway setup when a newer version is out. If you used **Connect Cloudflare**, click **Update** there.
+
 If you deployed with the button, Cloudflare made a copy of this repository in your GitHub account. To update, pull this repository's changes into your copy, or deploy again with the button and move your route and variables to the new Worker.
 
 ## Development
+
+Raise the version in `package.json` and `src/version.ts` with every change to `src/` or the dependencies.
 
 ```bash
 npm install

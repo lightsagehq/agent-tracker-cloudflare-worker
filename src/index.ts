@@ -15,6 +15,7 @@
 import { trackRequest } from "@lightsage/agent-tracker/cloudflare";
 import { gatewayResponse } from "@lightsage/gateway/cloudflare";
 import { followVisit, signUpRequest, type SignUpEnv } from "./sign-ups.ts";
+import { VERSION_HEADER, WORKER_VERSION } from "./version.ts";
 
 export interface Env extends SignUpEnv {
   /** Agent Analytics API key. */
@@ -71,7 +72,11 @@ export default {
         try {
           // tracked: this Worker already recorded the visit, so the Gateway does not record it again.
           const answer = await gatewayResponse(request, env, { tracked: !!apiKey });
-          if (answer) return answer;
+          if (answer) {
+            // Lightsage's own check of the install, which also asks how old this copy is.
+            if (new URL(request.url).pathname === "/__gateway/health") answer.headers.set(VERSION_HEADER, WORKER_VERSION);
+            return answer;
+          }
         } catch {
           // The Gateway fails open: serve the page.
         }
