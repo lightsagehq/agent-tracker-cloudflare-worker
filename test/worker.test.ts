@@ -85,11 +85,22 @@ test("with a Gateway site key, a person still gets the site and is never sent to
   assert.equal(tracked(calls).length, 1);
 });
 
-test("Gateway only (no API key): agents are answered and the Gateway records the visit itself", async () => {
-  const calls = stub();
-  await run(agent(), { LIGHTSAGE_SITE_KEY: "lsk_test", ORIGIN_URL: "https://acme.framer.website" });
-  assert.equal(tracked(calls).length, 0);
-  assert.equal(toGateway(calls)[0].headers.get("x-lightsage-tracked"), null);
+test("Gateway only (no API key): visits by agents and people are recorded once, with the site key", async () => {
+  for (const [visit, forwarded] of [[agent(), ["1"]], [person(), []]] as [Request, string[]][]) {
+    const calls = stub();
+    await run(visit, { LIGHTSAGE_SITE_KEY: "lsk_test", ORIGIN_URL: "https://acme.framer.website" });
+    assert.equal(tracked(calls).length, 1);
+    assert.equal(tracked(calls)[0].headers.get("x-api-key"), "lsk_test");
+    assert.equal(JSON.parse(tracked(calls)[0].body!).tracking_source, "gateway");
+    assert.deepEqual(toGateway(calls).map((c) => c.headers.get("x-lightsage-tracked")), forwarded);
+  }
+});
+
+test("Gateway only: a visit is recorded while the Gateway is down", async () => {
+  const calls = stub(() => new Response("down", { status: 503 }));
+  const { text } = await run(agent(), { LIGHTSAGE_SITE_KEY: "lsk_down", ORIGIN_URL: "https://acme.framer.website" });
+  assert.equal(text, "site page");
+  assert.equal(tracked(calls).length, 1);
 });
 
 test("when the Gateway passes or fails, the site is served with the request body intact", async () => {
@@ -273,10 +284,13 @@ test("the site's own code can count a sign-up, but another site can't", async ()
   assert.equal(toSite(calls).filter((c) => !c.url.includes("/conversion")).length, 0);
 });
 
-test("LIGHTSAGE_TRACK_VISITS records people's visits with the site key", async () => {
+test("LIGHTSAGE_TRACK_VISITS=false leaves people's visits out and agents' to the Gateway", async () => {
+  const env = { LIGHTSAGE_SITE_KEY: "lsk_e", LIGHTSAGE_TRACK_VISITS: "false", ORIGIN_URL };
   const calls = stub();
-  await run(person(), { LIGHTSAGE_SITE_KEY: "lsk_e", LIGHTSAGE_TRACK_VISITS: "true", ORIGIN_URL });
-  assert.equal(tracked(calls)[0]?.headers.get("x-api-key"), "lsk_e");
+  await run(person(), env);
+  await run(agent(), env);
+  assert.equal(tracked(calls).length, 0);
+  assert.equal(toGateway(calls)[0].headers.get("x-lightsage-tracked"), null);
 });
 
 test("opening an agent's link to the sign-up page is not a sign-up", async () => {

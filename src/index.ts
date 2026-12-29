@@ -3,7 +3,7 @@
  * Analytics and the Lightsage Gateway.
  *
  * For each request it
- *   1. records the visit in Agent Analytics (LIGHTSAGE_API_KEY),
+ *   1. records the visit in Lightsage (LIGHTSAGE_API_KEY, or LIGHTSAGE_SITE_KEY alone),
  *   2. when the Gateway is set up (LIGHTSAGE_SITE_KEY), sends a likely agent's
  *      request to the Gateway and returns its answer,
  *   3. otherwise serves your site: ORIGIN_URL if set, or the route's own origin,
@@ -13,7 +13,7 @@
  * served as usual.
  */
 import { trackRequest } from "@lightsage/agent-tracker/cloudflare";
-import { gatewayResponse, signUpResponse, withSignUps } from "@lightsage/gateway/cloudflare";
+import { gatewayResponse, recordVisit, signUpResponse, withSignUps } from "@lightsage/gateway/cloudflare";
 import { VERSION_HEADER, WORKER_VERSION } from "./version.ts";
 
 export interface Env {
@@ -31,7 +31,7 @@ export interface Env {
   LIGHTSAGE_SITE_KEY?: string;
   /** Paid paths the Gateway guards, comma-separated (e.g. "/premium/,/reports/"). */
   LIGHTSAGE_PROTECT?: string;
-  /** "true" records people's visits too, with the site key, when there is no LIGHTSAGE_API_KEY. */
+  /** "false" stops recording visits with the site key. */
   LIGHTSAGE_TRACK_VISITS?: string;
   /** "serve" opens paid paths, free, while a payment can't be checked. Otherwise they answer 503. */
   LIGHTSAGE_PROTECT_WHEN_DOWN?: string;
@@ -56,10 +56,11 @@ export default {
       const signUp = signUpResponse(request, env, ctx);
       if (signUp) return signUp;
 
-      const apiKey =
-        env.LIGHTSAGE_API_KEY || env.SAPIENT_API_KEY || (env.LIGHTSAGE_TRACK_VISITS === "true" ? env.LIGHTSAGE_SITE_KEY : undefined);
-      if (apiKey) {
-        try {
+      const apiKey = env.LIGHTSAGE_API_KEY || env.SAPIENT_API_KEY;
+      let tracked = false;
+      try {
+        if (apiKey) {
+          tracked = true;
           trackRequest(
             {
               apiKey,
@@ -68,15 +69,17 @@ export default {
             request,
             waitUntil,
           );
-        } catch {
-          // Tracking never breaks the site.
+        } else {
+          tracked = recordVisit(request, env, ctx);
         }
+      } catch {
+        // Tracking never breaks the site.
       }
 
       if (env.LIGHTSAGE_SITE_KEY) {
         try {
           // tracked: this Worker already recorded the visit, so the Gateway does not record it again.
-          const answer = await gatewayResponse(request, env, { tracked: !!apiKey });
+          const answer = await gatewayResponse(request, env, { tracked });
           if (answer) {
             // Lightsage's own check of the install, which also asks how old this copy is.
             if (new URL(request.url).pathname === "/__gateway/health") answer.headers.set(VERSION_HEADER, WORKER_VERSION);
