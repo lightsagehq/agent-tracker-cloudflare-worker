@@ -16,7 +16,7 @@ People's page views always get your site, except under the paths you choose in L
 
 A domain can only send its traffic through one Worker, so this same Worker does both. Use it for Agent Analytics alone, or for the Gateway, which records visits too with only its site key.
 
-**What a recorded visit sends.** The page's address, and the visitor's IP address, country and browser name, with the request headers that help tell agents from people. With the site key, only campaign tags (`utm_*`, `ref`, `source`) are kept from a person's address. With `LIGHTSAGE_API_KEY`, the full address and referrer are sent.
+**What a recorded visit sends.** The page's address, the visitor's IP address, country and browser name, and some of the request's headers. With the site key, only campaign tags (`utm_*`, `ref`, `source`) are kept from a person's address. With `LIGHTSAGE_API_KEY`, the full address and referrer are sent.
 
 ## Setup
 
